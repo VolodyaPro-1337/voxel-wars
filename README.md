@@ -23,6 +23,12 @@ loadstring(game:HttpGet("https://raw.githubusercontent.com/VolodyaPro-1337/voxel
 
 Friendlist сохраняется по UserId в локальном `voxel_wars_settings.json`, если доступны файловые функции. Этот файл не нужен для первого запуска. Пользовательские профили оружия из `voxel_wars_profiles.json` также необязательны.
 
+## Отдельная функция компаса
+
+`voxel_wars_compass.lua` возвращает `createCompass(options)`. Обязательные параметры: `gui` (ScreenGui), `registry` (таблица model → record) и `bodyParts(model)` (возвращает head, root). Дополнительно можно передать `config`, `panel`, `state`, `isFriend(record)`, `friendColor` и `getFriendColor()`.
+
+Созданный объект обновляется вызовом `compass:update(camera, candidates, os.clock())`, удаляется через `compass:destroy()`. Контакты используют поля `model`, `order`, `allowedFrame`, `friendFrame`, `enemyFrame`, `displayDistance`. Настройки ширины, прозрачности и угла находятся в `compass.config`. Подключение кадрового обработчика остаётся у вызывающего кода; модуль сам не сканирует мир и не подключает события. Основной v19 продолжает работать без зависимости от этого отдельного файла.
+
 ## Производительность и проверка
 
 В v18 добавлены кеширование метаданных и обновление ESP порциями; эти изменения сохранены в v19. Компас использует готовый список целей и пул элементов интерфейса. Автоматическая запись диагностических отчётов выключена.
