@@ -423,8 +423,8 @@ local config = {
     highlightLock = true, drawLeadLine = true, espLimit = true, espMaxTargets = 15,
     uiScale = 1.45,
     aimMode = "AUTO", firearmsOnly = true,
-    cornerBoxes = false, arrowSpacing = true, espFill = 0.14,
-    boxStyle = "CORNERS", boxThickness = 1, distanceFade = true,
+    arrowSpacing = true, espFill = 0.14,
+    distanceFade = true,
     compactHUD = true, hudAnchor = "LEFT", visualPreset = "NEON",
     colorVisible = "50E196", colorHidden = "F55F64", colorTarget = "767EFF", colorAccent = "4E51FA",
 }
@@ -442,13 +442,12 @@ local numberLimits = {
     espFill = {0, 0.5}, friendFill = {0.2, 0.8},
     compassSpan = {90, 360}, compassMaxDots = {4, 40},
     compassWidth = {320, 840}, compassTop = {8, 120}, compassOpacity = {0.25, 1},
-    boxThickness = {1, 3},
     vehicleDistance = {50, 10000}, vehicleMaxTargets = {1, 24}, vehicleFill = {0, 0.5}, vehicleNearDistance = {100, 2500},
 }
 local enumSettings = {
     aimPart = {SMART = true, HEAD = true, CHEST = true},
     aimMode = {AUTO = true, GROUND = true, HELI = true, OFF = true},
-    boxStyle = {CORNERS = true, BOX = true}, hudAnchor = {LEFT = true, RIGHT = true, BOTTOM = true},
+    hudAnchor = {LEFT = true, RIGHT = true, BOTTOM = true},
     visualPreset = {NEON = true, ICE = true, EMBER = true, MONO = true, CUSTOM = true},
 }
 local colorSettings = {colorVisible = true, colorHidden = true, colorTarget = true, colorAccent = true, colorFriend = true, vehicleColor = true, vehicleAllyColor = true, vehicleEnemyColor = true}
@@ -503,11 +502,9 @@ local function scheduleSave()
     end)
 end
 loadSettings()
-config.cornerBoxes = false
 local state = {alive = true, lock = nil, focused = true, targetName = "-", lockStatus = "Hold RMB",
     humans = 0, bots = 0, networkDelay = 0, leadTime = 0, speed = 1800}
 local registry, connections, highlights, billboards, arrows = {}, {}, {}, {}, {}
-local cornerBoxes = {}
 local bodyPartsCache = {}
 local playerConnections = {}
 local compensator = Core.newCameraCompensator()
@@ -994,7 +991,7 @@ local function invalidateRecord(record)
     if highlights[model] then highlights[model].Enabled = false end
     if billboards[model] then billboards[model].gui.Enabled = false end
     if arrows[model] then arrows[model].Visible = false end
-    if cornerBoxes[model] then cornerBoxes[model].frame.Visible = false end
+    record.arrowX, record.arrowY = nil, nil
     if state.lock == record then dropLock() end
 end
 
@@ -1006,9 +1003,24 @@ local function removeModel(model)
     if highlights[model] then highlights[model]:Destroy(); highlights[model] = nil end
     if billboards[model] then billboards[model].gui:Destroy(); billboards[model] = nil end
     if arrows[model] then arrows[model]:Destroy(); arrows[model] = nil end
-    if cornerBoxes[model] then cornerBoxes[model].frame:Destroy(); cornerBoxes[model] = nil end
     if state.lock and state.lock.model == model then dropLock() end
 end
+local function findBasePart(model, names)
+    for _, name in ipairs(names) do
+        local child = model:FindFirstChild(name)
+        if child and child:IsA("BasePart") then return child end
+    end
+    for _, child in ipairs(model:GetChildren()) do
+        if child:IsA("BasePart") then
+            for _, name in ipairs(names) do
+                if child.Name == name then return child end
+            end
+        end
+    end
+    return nil
+end
+local headPartNames = {"Head", "head"}
+local rootPartNames = {"HumanoidRootPart", "RootPart", "Root", "root", "UpperTorso", "Torso"}
 local function bodyParts(model)
     local now = os.clock()
     local cached = bodyPartsCache[model]
@@ -1016,12 +1028,8 @@ local function bodyParts(model)
         and (not cached.root or cached.root.Parent == model) then
         return cached.head, cached.root
     end
-    local head = model:FindFirstChild("Head") or model:FindFirstChild("head")
-    local root = model:FindFirstChild("HumanoidRootPart") or model:FindFirstChild("RootPart")
-        or model:FindFirstChild("Root") or model:FindFirstChild("root")
-        or model:FindFirstChild("UpperTorso") or model:FindFirstChild("Torso") or model.PrimaryPart
-    if head and not head:IsA("BasePart") then head = nil end
-    if root and not root:IsA("BasePart") then root = nil end
+    local head = findBasePart(model, headPartNames)
+    local root = findBasePart(model, rootPartNames) or (model.PrimaryPart and model.PrimaryPart:IsA("BasePart") and model.PrimaryPart or nil)
     bodyPartsCache[model] = {head = head, root = root, expires = now + 0.5}
     return head, root
 end
@@ -1201,12 +1209,14 @@ local rayParams = RaycastParams.new()
 rayParams.FilterType, rayParams.IgnoreWater = Enum.RaycastFilterType.Exclude, true
 local filterCamera, filterCharacter, filterVehicle
 local function updateFilter(camera, context)
-    local vehicle = context and context.kind == "HELICOPTER" and context.vehicle or nil
+    local vehicle = context and ((context.kind == "HELICOPTER" and context.vehicle)
+        or (context.seat and (context.seat:FindFirstAncestorOfClass("Model") or context.seat.Parent))) or nil
+    if vehicle == Workspace then vehicle = nil end
     if filterCamera == camera and filterCharacter == player.Character and filterVehicle == vehicle then return end
     filterCamera, filterCharacter, filterVehicle = camera, player.Character, vehicle
     local excluded = {effects, camera}
     if player.Character then table.insert(excluded, player.Character) end
-    if context and context.kind == "HELICOPTER" and context.vehicle then table.insert(excluded, context.vehicle) end
+    if vehicle then table.insert(excluded, vehicle) end
     rayParams.FilterDescendantsInstances = excluded
 end
 local function clearSight(camera, record, point)
@@ -1404,32 +1414,30 @@ UI.applyPalette = function()
     UI.colors.accent = Color3.fromRGB(r, g, b)
     UI.colors.knob = Color3.fromRGB(r + (255 - r) * 0.3, g + (255 - g) * 0.3, b + (255 - b) * 0.3)
     UI.logo.BackgroundColor3 = UI.colors.accent
+    for _, page in pairs(UI.pages) do page.frame.ScrollBarImageColor3 = UI.colors.accent end
     leadStroke.Color, leadLine.BackgroundColor3 = lockedColor, lockedColor
 end
-local function updateCorners(record)
-    -- Actor rectangles removed; keep cleanup for a previous live overlay.
-    local box = cornerBoxes[record.model]
-    if box then box.frame:Destroy(); cornerBoxes[record.model] = nil end
+local function hideArrow(record, arrow)
+    if arrow and arrow.Visible then arrow.Visible = false end
+    record.arrowX, record.arrowY = nil, nil
+    return false
 end
 local function updateArrow(record, allowed, camera)
     local arrow = arrows[record.model]
-    if not allowed then
-        if arrow then arrow.Visible = false end
-        return
+    if not allowed or not config.esp or not config.offscreenArrows then
+        return hideArrow(record, arrow)
     end
     local head, root = bodyParts(record.model)
     local part = root or head
-    if not config.esp or not config.offscreenArrows or not allowed or not part
-        or (part.Position - camera.CFrame.Position).Magnitude > config.maxDistance then
-        if arrow then arrow.Visible = false end
-        return
-    end
+    if not part then return hideArrow(record, arrow) end
+    local distance = (part.Position - camera.CFrame.Position).Magnitude
+    if distance > config.maxDistance then return hideArrow(record, arrow) end
     local screen, onScreen = camera:WorldToViewportPoint(part.Position)
-    if onScreen and screen.Z > 0 then if arrow then arrow.Visible = false end; return end
-    if not finiteVector(screen) then if arrow then arrow.Visible = false end; return end
+    if onScreen and screen.Z > 0 then return hideArrow(record, arrow) end
+    if not finiteVector(screen) then return hideArrow(record, arrow) end
     local size = camera.ViewportSize
     local x, y, rotation = AimCore.edgeArrow(screen.X, screen.Y, screen.Z, size.X, size.Y, 28)
-    if not x then if arrow then arrow.Visible = false end; return end
+    if not x then return hideArrow(record, arrow) end
     if not arrow then
         arrow = Instance.new("TextLabel")
         arrow.Name, arrow.Text, arrow.Font, arrow.TextSize = "OffscreenDirection", "▲", Enum.Font.GothamBold, 20
@@ -1440,7 +1448,8 @@ local function updateArrow(record, allowed, camera)
     arrow.Position, arrow.Rotation, arrow.Visible = UDim2.fromOffset(x, y), rotation, true
     record.arrowX, record.arrowY = x, y
     arrow.TextColor3 = record.friendFrame and friendColor or (record.espVisible and visibleColor or hiddenColor)
-    arrow.TextTransparency = 0.05 + (config.distanceFade and math.min(1, (part.Position - camera.CFrame.Position).Magnitude / config.maxDistance) * 0.25 or 0)
+    arrow.TextTransparency = 0.05 + (config.distanceFade and math.min(1, distance / config.maxDistance) * 0.25 or 0)
+    return true
 end
 local function spreadArrows(camera)
     if not config.arrowSpacing then return end
@@ -1480,7 +1489,6 @@ local function updateESP(record, allowed, shown, camera, now)
     local enabled = allowed and shown and (ordinaryESP or locked) and anchor ~= nil and distance <= config.maxDistance
     local highlight, details = highlights[model], billboards[model]
     if not enabled then
-        updateCorners(record, false, camera, false, visibleColor, distance)
         if highlight then highlight.Enabled = false end
         if details then details.gui.Enabled = false end
         return
@@ -1503,7 +1511,6 @@ local function updateESP(record, allowed, shown, camera, now)
     local fill = friend and config.friendFill or config.espFill * (1 - fade * 0.5) * (record.espVisible and 1 or 0.65)
     highlight.FillTransparency, highlight.OutlineTransparency = ordinaryESP and 1 - fill or 1,
         (friend or locked) and 0 or 0.25 + fade * 0.25
-    updateCorners(record, true, camera, locked, locked and lockedColor or color, distance)
     local showDetails = ordinaryESP and (friend or config.espDetails or config.espNames or config.espHealth)
     if details then details.gui.Enabled = showDetails end
     if showDetails and not details then
@@ -1512,9 +1519,8 @@ local function updateESP(record, allowed, shown, camera, now)
         board.StudsOffsetWorldSpace, board.Parent = Vector3.new(0, 2.3, 0), effects
         local text = Instance.new("TextLabel")
         text.Size, text.BackgroundTransparency, text.TextSize = UDim2.new(1, 0, 0, 34), 1, 12
-        text.Font, text.TextStrokeTransparency, text.Parent = Enum.Font.GothamBold, 0.35, board
+        text.Font, text.TextStrokeTransparency, text.Parent = Enum.Font.GothamBold, 0.5, board
         text.AnchorPoint, text.Position = Vector2.new(0.5, 0), UDim2.new(0.5, 0, 0, 0)
-        text.BackgroundTransparency, text.TextStrokeTransparency = 1, 0.5
         Instance.new("UICorner", text).CornerRadius = UDim.new(0, 5)
         local border = Instance.new("UIStroke", text)
         border.ApplyStrokeMode, border.Thickness, border.Transparency = Enum.ApplyStrokeMode.Border, 1, 1
@@ -1534,7 +1540,9 @@ local function updateESP(record, allowed, shown, camera, now)
             local humanoid = record.humanoid
             local health = humanoid and humanoid.Health or tonumber(readValue(model, "Health"))
             local maxHealth = humanoid and humanoid.MaxHealth or tonumber(readValue(model, "MaxHealth"))
-            local ratio = health and math.max(0, math.min(1, health / math.max(1, maxHealth or 100))) or 0
+            if not AimCore.finite(health) then health = nil end
+            if not AimCore.finite(maxHealth) or maxHealth <= 0 then maxHealth = 100 end
+            local ratio = health and math.max(0, math.min(1, health / math.max(1, maxHealth))) or 0
             local name = record.owner and record.owner.DisplayName or "BOT: " .. model.Name
             local rows, metrics = {}, {}
             if friend then table.insert(rows, "FRIEND") end
@@ -1811,7 +1819,7 @@ VehicleESP = (function()
             end)
         end
         if entry.part and entry.part ~= part then self.anchors[entry.part] = nil end
-        entry.part, entry.kind = part, kind
+        entry.part, entry.kind, entry.seats, entry.seatsUpdated = part, kind, nil, 0
         self.anchors[part] = entry
         local name = readValue(model, "VehicleName") or readValue(model, "DisplayName") or model.Name
         entry.name = type(name)=="string" and name:sub(1,64) or model.Name
@@ -1840,7 +1848,36 @@ VehicleESP = (function()
         if kind=="BOAT" then return "vehicleBoats" end
         return "vehicleCars"
     end
-    local function relation(entry, mine)
+    local function collectSeats(entry, now)
+        local seats = entry.seats
+        local stale = not seats or now >= (entry.seatsUpdated or 0)
+        if not stale then
+            for _, seat in ipairs(seats) do
+                if not seat.Parent then stale = true; break end
+            end
+        end
+        if not stale then return seats end
+        local primary, secondary = {}, {}
+        local queue, index, visited = {{node = entry.model, depth = 0}}, 1, 0
+        while index <= #queue and visited < 128 do
+            local nodeEntry = queue[index]; index = index + 1
+            for _, child in ipairs(nodeEntry.node:GetChildren()) do
+                visited = visited + 1
+                if child:IsA("VehicleSeat") or (child:IsA("Seat") and string.find(AimCore.normalName(child.Name), "driver", 1, true)) then
+                    primary[#primary + 1] = child
+                elseif child:IsA("Seat") then
+                    secondary[#secondary + 1] = child
+                elseif nodeEntry.depth < 4 and (child:IsA("Model") or child:IsA("Folder")) then
+                    queue[#queue + 1] = {node = child, depth = nodeEntry.depth + 1}
+                end
+                if visited >= 128 then break end
+            end
+        end
+        for _, seat in ipairs(secondary) do primary[#primary + 1] = seat end
+        entry.seats, entry.seatsUpdated = primary, now + 1.5
+        return primary
+    end
+    local function relation(entry, mine, now)
         local theirs=teamInfo(entry)
         if theirs.neutral==true or mine.neutral==true then return "UNKNOWN" end
         local function compare(info)
@@ -1853,6 +1890,19 @@ VehicleESP = (function()
         end
         local result=compare(theirs)
         if result then return result end
+        for _, seat in ipairs(collectSeats(entry, now)) do
+            local occupant = seat.Occupant
+            if occupant and occupant.Health > 0 and occupant.Parent then
+                local rider = Players:GetPlayerFromCharacter(occupant.Parent)
+                if rider then
+                    local info = teamInfo({owner = rider, model = entry.model})
+                    if info.neutral ~= true then
+                        local match = compare(info)
+                        if match then return match end
+                    end
+                end
+            end
+        end
         for _,key in ipairs({"OwnerUserId","DriverUserId","PlayerUserId"}) do
             local id=tonumber(readValue(entry.model,key))
             if AimCore.finite(id) and id>0 then
@@ -1991,7 +2041,7 @@ VehicleESP = (function()
                     else
                         entry.distance=(entry.part.Position-camera.CFrame.Position).Magnitude
                         if entry.distance<=config.vehicleDistance and config[category(entry.kind)] then
-                            local team=relation(entry,mine)
+                            local team=relation(entry,mine,now)
                             local near=not config.vehicleAdaptive or entry.distance<=config.vehicleNearDistance
                             if entry.relation~=team or entry.near~=near then entry.nextVisual=0 end
                             entry.relation=team
@@ -2795,10 +2845,10 @@ return createCompass
 end)()
 
 local visualPresets = {
-    NEON = {colorVisible = "50E196", colorHidden = "F55F64", colorTarget = "767EFF", colorAccent = "4E51FA", espFill = 0.14, boxStyle = "CORNERS"},
-    ICE = {colorVisible = "5EC8FF", colorHidden = "6B879F", colorTarget = "D5F5FF", colorAccent = "4BBBDD", espFill = 0.1, boxStyle = "CORNERS"},
-    EMBER = {colorVisible = "FFB65C", colorHidden = "BC6460", colorTarget = "FFF0D6", colorAccent = "E59946", espFill = 0.12, boxStyle = "CORNERS"},
-    MONO = {colorVisible = "D5DBE7", colorHidden = "7C8395", colorTarget = "B2BCFF", colorAccent = "858FA8", espFill = 0.08, boxStyle = "BOX"},
+    NEON = {colorVisible = "50E196", colorHidden = "F55F64", colorTarget = "767EFF", colorAccent = "4E51FA", espFill = 0.14},
+    ICE = {colorVisible = "5EC8FF", colorHidden = "6B879F", colorTarget = "D5F5FF", colorAccent = "4BBBDD", espFill = 0.1},
+    EMBER = {colorVisible = "FFB65C", colorHidden = "BC6460", colorTarget = "FFF0D6", colorAccent = "E59946", espFill = 0.12},
+    MONO = {colorVisible = "D5DBE7", colorHidden = "7C8395", colorTarget = "B2BCFF", colorAccent = "858FA8", espFill = 0.08},
 }
 local function applyVisualPreset(name)
     for key, value in pairs(visualPresets[name] or visualPresets.NEON) do config[key] = value end
@@ -2817,7 +2867,7 @@ UI.select(acquisition, "Aim mode", "aimMode", {"AUTO", "GROUND", "HELI", "OFF"},
     end, changed)
 UI.toggle(acquisition, "Enable aim", "aim", changed)
 UI.sliderControl(acquisition, "FOV", "fov", 30, 600, 1, function(value) return integer(value) .. " px" end, changed)
-UI.sliderControl(acquisition, "Max distance", "maxDistance", 50, 6000, 50, function(value) return integer(value) .. " studs" end, changed)
+UI.sliderControl(acquisition, "Max distance", "maxDistance", 50, 10000, 50, function(value) return integer(value) .. " studs" end, changed)
 UI.select(acquisition, "Target bone", "aimPart", {"SMART", "HEAD", "CHEST"},
     function(value) return value == "SMART" and "Smart" or value == "HEAD" and "Head" or "Chest" end, changed)
 local filters = UI.section("Aim", 0, "Filters")
@@ -2836,7 +2886,7 @@ UI.sliderControl(motion, "Prediction limit", "maxPrediction", 0.05, 2, 0.01,
     function(value) return decimals(value) .. " s" end, changed)
 local control = UI.section("Aim", 1, "Control")
 UI.toggle(control, "Manual mouse override", "manualOverride", changed)
-UI.sliderControl(control, "Override threshold", "manualPixels", 30, 300, 5,
+UI.sliderControl(control, "Override threshold", "manualPixels", 30, 400, 5,
     function(value) return integer(value) .. " px" end, changed)
 UI.toggle(control, "Camera recoil compensation", "noRecoil", changed)
 local visuals = UI.section("ESP", 0, "Player visuals")
@@ -2940,8 +2990,8 @@ UI.sliderControl(overlayStyle, "Highlight fill", "espFill", 0, 0.5, 0.01,
 local visualPreferences = UI.section("Style", 1, "Preferences")
 UI.action(visualPreferences, "Reset appearance", "ResetAppearance", false, function()
     applyVisualPreset("NEON")
-    config.cornerBoxes, config.arrowSpacing, config.distanceFade = false, true, true
-    config.boxThickness, config.compactHUD, config.hudAnchor = 1, true, "LEFT"
+    config.arrowSpacing, config.distanceFade = true, true
+    config.compactHUD, config.hudAnchor = true, "LEFT"
     changed()
 end)
 UI.note(visualPreferences, "Restores the default palette and overlay style. Aim and filters keep their settings.", 32)
@@ -3032,12 +3082,12 @@ connect(Input.InputBegan, function(input, processed)
         end
         return
     end
-    if not processed and input.KeyCode == Enum.KeyCode.Insert then
+    if not processed and Input:GetFocusedTextBox() == nil and input.KeyCode == Enum.KeyCode.Insert then
         panel.Visible = not panel.Visible
         UI.stopSlider(); UI.closeDropdown(); UI.fit(Workspace.CurrentCamera)
         if UI.refreshFriends then UI.refreshFriends() end
     end
-    if not processed and input.KeyCode == Enum.KeyCode.X then runtime.unload() end
+    if not processed and Input:GetFocusedTextBox() == nil and input.KeyCode == Enum.KeyCode.X then runtime.unload() end
 end)
 
 runtime.unload = function()
@@ -3118,6 +3168,7 @@ local function hideVisual(record)
     if highlights[model] then highlights[model].Enabled = false end
     if billboards[model] then billboards[model].gui.Enabled = false end
     if arrows[model] then arrows[model].Visible = false end
+    record.arrowX, record.arrowY = nil, nil
 end
 bindRender(renderName .. "Aim", Enum.RenderPriority.Last.Value + 1, function(dt)
     if not state.alive then return end
@@ -3312,13 +3363,26 @@ bindRender(renderName .. "Aim", Enum.RenderPriority.Last.Value + 1, function(dt)
         elseif now >= (record.nextVisual or 0) then
             record.nextVisual = now + 1 / 15
             updateESP(record, true, true, camera, now)
-            updateArrow(record, config.esp, camera)
             processed = processed + 1
         end
         -- A single native call can exceed this budget; do not start another afterwards.
         if os.clock() - visualStarted >= 0.0015 then break end
     end
-    if processed > 0 then spreadArrows(camera) end
+    if config.esp and config.offscreenArrows then
+        local hasArrows = false
+        for _, record in ipairs(visualQueue) do
+            if registry[record.model] == record and record.allowedFrame then
+                if updateArrow(record, true, camera) then hasArrows = true end
+            end
+        end
+        if hasArrows then spreadArrows(camera) end
+    else
+        for model, arrow in pairs(arrows) do
+            if arrow.Visible then arrow.Visible = false end
+            local record = registry[model]
+            if record then record.arrowX, record.arrowY = nil, nil end
+        end
+    end
     recordCost(frameStats.phases, "ESP/arrows", os.clock() - phaseStarted)
     phaseStarted = os.clock()
     Compass:update(camera, candidates, now)
