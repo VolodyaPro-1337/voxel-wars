@@ -404,6 +404,7 @@ local config = {
     esp = true, aim = true, bots = true, noRecoil = true,
     friendsEnabled = true, friendIds = {}, friendNames = {}, colorFriend = "B96DFF", friendFill = 0.5,
     compass = true, compassEnemies = true, compassFriends = true, compassSpan = 180, compassMaxDots = 24,
+    compassWidth = 520, compassTop = 18, compassOpacity = 0.82,
     teamCheck = true, fov = 180, aimSpeed = 35,
     prediction = true, bulletSpeed = -1, aimPart = "SMART",
     autoLatency = true, latency = 0, maxPrediction = 0.45,
@@ -435,6 +436,7 @@ local numberLimits = {
     uiScale = {0.8, 1.8},
     espFill = {0, 0.5}, friendFill = {0.2, 0.8},
     compassSpan = {90, 360}, compassMaxDots = {4, 40},
+    compassWidth = {320, 840}, compassTop = {8, 120}, compassOpacity = {0.25, 1},
     boxThickness = {1, 3},
 }
 local enumSettings = {
@@ -1988,7 +1990,12 @@ task.defer(function()
 end)
 
 local Compass = (function()
-    local self = {nextUpdate = 0, nextTargets = 0, heading = 0, targets = {}, ticks = {}, dots = {}}
+    local self = {nextUpdate = 0, nextTargets = 0, heading = 0, targets = {}, ticks = {}, dots = {},
+        dotCorners = {}, dotStrokes = {}, dotBadges = {}, groups = {}, markers = {}}
+    local ink = Color3.fromRGB(232, 238, 250)
+    local muted = Color3.fromRGB(139, 154, 180)
+    local accent = Color3.fromRGB(255, 211, 140)
+    local hostile = Color3.fromRGB(255, 102, 117)
     local function create(class, parent, properties)
         local item = Instance.new(class)
         for key, value in pairs(properties) do item[key] = value end
@@ -1998,53 +2005,108 @@ local Compass = (function()
     local function set(item, key, value)
         if item[key] ~= value then item[key] = value end
     end
+    local function label(parent, name, size, properties)
+        properties.Name, properties.TextSize = name, size
+        properties.BackgroundTransparency, properties.Font = 1, Enum.Font.GothamBold
+        properties.TextColor3, properties.ZIndex = ink, properties.ZIndex or 7
+        return create("TextLabel", parent, properties)
+    end
     self.root = create("Frame", gui, {Name = "HeadingCompass", AnchorPoint = Vector2.new(0.5, 0),
-        Position = UDim2.new(0.5, 0, 0, 18), Size = UDim2.fromOffset(560, 61),
-        BackgroundColor3 = Color3.fromRGB(9, 12, 19), BackgroundTransparency = 0.22, BorderSizePixel = 0, ZIndex = 5})
-    create("UICorner", self.root, {CornerRadius = UDim.new(0, 8)})
-    self.headingLabel = create("TextLabel", self.root, {Name = "Heading", Position = UDim2.fromOffset(0, 0),
-        Size = UDim2.new(1, 0, 0, 23), BackgroundTransparency = 1, Text = "N  000°",
-        TextSize = 13, Font = Enum.Font.GothamBold, TextColor3 = Color3.fromRGB(238, 241, 250), ZIndex = 6})
-    self.strip = create("Frame", self.root, {Name = "BearingStrip", Position = UDim2.fromOffset(12, 25),
-        Size = UDim2.new(1, -24, 0, 33), BackgroundTransparency = 1, ClipsDescendants = true, BorderSizePixel = 0, ZIndex = 6})
-    create("Frame", self.strip, {Name = "Center", Position = UDim2.new(0.5, 0, 0, 1),
-        Size = UDim2.fromOffset(1, 30), BackgroundColor3 = Color3.fromRGB(236, 239, 248),
-        BackgroundTransparency = 0.25, BorderSizePixel = 0, ZIndex = 7})
-    local cardinal = {[0] = "N", [90] = "E", [180] = "S", [270] = "W"}
-    for degrees = 0, 350, 10 do
-        local tick = create("Frame", self.strip, {Name = "Tick_" .. degrees, AnchorPoint = Vector2.new(0.5, 0),
-            Size = UDim2.fromOffset(1, degrees % 30 == 0 and 11 or 6), Position = UDim2.fromOffset(0, 10),
-            BackgroundColor3 = Color3.fromRGB(165, 176, 198), BorderSizePixel = 0, Visible = false, ZIndex = 6})
-        local label = create("TextLabel", self.strip, {Name = "Degrees_" .. degrees, AnchorPoint = Vector2.new(0.5, 0),
-            Size = UDim2.fromOffset(44, 14), Position = UDim2.fromOffset(0, 20), BackgroundTransparency = 1,
-            Text = cardinal[degrees] and (cardinal[degrees] .. " " .. degrees) or tostring(degrees),
-            TextSize = 9, Font = Enum.Font.Gotham, TextColor3 = Color3.fromRGB(202, 211, 229), Visible = false, ZIndex = 6})
-        self.ticks[#self.ticks + 1] = {degrees = degrees, tick = tick, label = label}
+        Position = UDim2.new(0.5, 0, 0, 18), Size = UDim2.fromOffset(520, 76),
+        BackgroundTransparency = 1, BorderSizePixel = 0, ZIndex = 5})
+    self.shell = create("Frame", self.root, {Name = "CompassGlass", Position = UDim2.fromOffset(0, 12),
+        Size = UDim2.new(1, 0, 1, -12), BackgroundColor3 = Color3.fromRGB(12, 17, 28),
+        BackgroundTransparency = 0.18, BorderSizePixel = 0, ZIndex = 5})
+    create("UICorner", self.shell, {CornerRadius = UDim.new(0, 10)})
+    create("UIStroke", self.shell, {Color = Color3.fromRGB(113, 134, 168), Thickness = 1, Transparency = 0.65})
+    self.enemyLabel = label(self.root, "EnemyCount", 9, {Position = UDim2.fromOffset(17, 14),
+        Size = UDim2.fromOffset(112, 16), Text = "ENEMIES  00", TextXAlignment = Enum.TextXAlignment.Left})
+    self.enemyLabel.TextColor3 = hostile
+    self.friendLabel = label(self.root, "FriendCount", 9, {AnchorPoint = Vector2.new(1, 0),
+        Position = UDim2.new(1, -17, 0, 14), Size = UDim2.fromOffset(112, 16),
+        Text = "FRIENDS  00", TextXAlignment = Enum.TextXAlignment.Right})
+    self.badge = create("Frame", self.root, {Name = "HeadingBadge", AnchorPoint = Vector2.new(0.5, 0),
+        Position = UDim2.new(0.5, 0, 0, 0), Size = UDim2.fromOffset(112, 29),
+        BackgroundColor3 = Color3.fromRGB(18, 24, 37), BackgroundTransparency = 0.06, BorderSizePixel = 0, ZIndex = 8})
+    create("UICorner", self.badge, {CornerRadius = UDim.new(0, 7)})
+    create("UIStroke", self.badge, {Color = accent, Thickness = 1, Transparency = 0.58})
+    self.sectorLabel = label(self.badge, "Cardinal", 12, {Position = UDim2.fromOffset(7, 0),
+        Size = UDim2.fromOffset(36, 29), Text = "N", ZIndex = 9})
+    self.sectorLabel.TextColor3 = accent
+    self.headingLabel = label(self.badge, "Degrees", 17, {Position = UDim2.fromOffset(43, 0),
+        Size = UDim2.fromOffset(62, 29), Text = "000°", ZIndex = 9})
+    create("Frame", self.root, {Name = "HeadingPointer", AnchorPoint = Vector2.new(0.5, 0.5),
+        Position = UDim2.new(0.5, 0, 0, 30), Size = UDim2.fromOffset(5, 5), Rotation = 45,
+        BackgroundColor3 = accent, BorderSizePixel = 0, ZIndex = 8})
+    self.strip = create("Frame", self.root, {Name = "BearingStrip", Position = UDim2.fromOffset(36, 30),
+        Size = UDim2.new(1, -72, 0, 25), BackgroundTransparency = 1, ClipsDescendants = true, BorderSizePixel = 0, ZIndex = 6})
+    create("Frame", self.strip, {Name = "Baseline", Position = UDim2.new(0, 0, 1, -1),
+        Size = UDim2.new(1, 0, 0, 1), BackgroundColor3 = muted, BackgroundTransparency = 0.78, BorderSizePixel = 0, ZIndex = 6})
+    create("Frame", self.strip, {Name = "Center", AnchorPoint = Vector2.new(0.5, 0),
+        Position = UDim2.new(0.5, 0, 0, 15), Size = UDim2.fromOffset(1, 10),
+        BackgroundColor3 = accent, BorderSizePixel = 0, ZIndex = 7})
+    self.contacts = create("Frame", self.root, {Name = "ContactRail", Position = UDim2.fromOffset(36, 55),
+        Size = UDim2.new(1, -72, 0, 21), BackgroundTransparency = 1, ClipsDescendants = true, BorderSizePixel = 0, ZIndex = 6})
+    self.leftLabel = label(self.root, "TurnLeft", 10, {Position = UDim2.fromOffset(3, 56),
+        Size = UDim2.fromOffset(32, 18), Text = "", Visible = false})
+    self.rightLabel = label(self.root, "TurnRight", 10, {AnchorPoint = Vector2.new(1, 0),
+        Position = UDim2.new(1, -3, 0, 56), Size = UDim2.fromOffset(32, 18), Text = "", Visible = false})
+    local cardinal = {[0] = "N", [45] = "NE", [90] = "E", [135] = "SE", [180] = "S", [225] = "SW", [270] = "W", [315] = "NW"}
+    for degrees = 0, 355, 5 do
+        local major = degrees % 15 == 0
+        local tick = create("Frame", self.strip, {Name = "Tick_" .. degrees, AnchorPoint = Vector2.new(0.5, 1),
+            Size = UDim2.fromOffset(1, major and 7 or 3), Position = UDim2.new(0, 0, 1, -1),
+            BackgroundColor3 = major and ink or muted, BorderSizePixel = 0, Visible = false, ZIndex = 6})
+        local caption
+        if major then
+            caption = label(self.strip, "Degrees_" .. degrees, cardinal[degrees] and 11 or 9, {
+                AnchorPoint = Vector2.new(0.5, 0), Size = UDim2.fromOffset(36, 15), Position = UDim2.fromOffset(0, 0),
+                Text = cardinal[degrees] or tostring(degrees), Visible = false, ZIndex = 6})
+            caption.TextColor3 = cardinal[degrees] and ink or muted
+        end
+        self.ticks[#self.ticks + 1] = {degrees = degrees, tick = tick, label = caption}
     end
     for index = 1, 40 do
-        local dot = create("Frame", self.strip, {Name = "Contact_" .. index, AnchorPoint = Vector2.new(0.5, 0.5),
-            Size = UDim2.fromOffset(6, 6), Position = UDim2.fromOffset(0, 5), BackgroundColor3 = hiddenColor,
+        local dot = create("Frame", self.contacts, {Name = "Contact_" .. index, AnchorPoint = Vector2.new(0.5, 0.5),
+            Size = UDim2.fromOffset(6, 6), Position = UDim2.fromOffset(0, 6), BackgroundColor3 = hostile,
             BorderSizePixel = 0, Visible = false, ZIndex = 8})
-        create("UICorner", dot, {CornerRadius = UDim.new(1, 0)})
+        self.dotCorners[index] = create("UICorner", dot, {CornerRadius = UDim.new(1, 0)})
+        self.dotStrokes[index] = create("UIStroke", dot, {Color = hostile, Thickness = 1, Transparency = 0.6})
+        self.dotBadges[index] = label(dot, "Count", 8, {AnchorPoint = Vector2.new(0.5, 0.5),
+            Position = UDim2.new(0.5, 0, 0.5, 0), Size = UDim2.fromOffset(14, 14), Text = "", Visible = false, ZIndex = 9})
+        self.dotBadges[index].TextColor3 = Color3.fromRGB(14, 17, 26)
         self.dots[index] = dot
     end
+    self.sectors = {"N", "NE", "E", "SE", "S", "SW", "W", "NW"}
     function self:update(camera, candidates, now)
         set(self.root, "Visible", config.compass and not panel.Visible)
         if not config.compass or panel.Visible or now < self.nextUpdate then return end
-        self.nextUpdate = now + 0.05
-        set(self.root, "Size", UDim2.fromOffset(math.min(560, math.max(100, camera.ViewportSize.X - 32)), 61))
+        self.nextUpdate = now + 1 / 30
+        local width = math.max(128, math.min(config.compassWidth or 520, camera.ViewportSize.X - 24))
+        local railWidth = math.max(56, width - 72)
+        set(self.root, "Size", UDim2.fromOffset(width, 76))
+        set(self.root, "Position", UDim2.new(0.5, 0, 0, config.compassTop or 18))
+        set(self.shell, "BackgroundTransparency", 1 - (config.compassOpacity or 0.82))
+        set(self.friendLabel, "TextColor3", friendColor)
+        set(self.enemyLabel, "Visible", width >= 280)
+        set(self.friendLabel, "Visible", width >= 280)
         local look, origin = camera.CFrame.LookVector, camera.CFrame.Position
         self.heading = Overlay.bearing(look.X, look.Z, self.heading)
-        local sectors = {"N", "NE", "E", "SE", "S", "SW", "W", "NW"}
-        local sector = sectors[math.floor((self.heading + 22.5) / 45) % 8 + 1]
-        set(self.headingLabel, "Text", string.format("%s  %03d°", sector, math.floor(self.heading + 0.5) % 360))
+        local sector = self.sectors[math.floor((self.heading + 22.5) / 45) % 8 + 1]
+        set(self.sectorLabel, "Text", sector)
+        set(self.headingLabel, "Text", string.format("%03d°", math.floor(self.heading + 0.5) % 360))
         for _, entry in ipairs(self.ticks) do
             local x = Overlay.compassX(entry.degrees, self.heading, config.compassSpan)
             set(entry.tick, "Visible", x ~= nil)
-            set(entry.label, "Visible", x ~= nil and entry.degrees % 30 == 0)
+            if entry.label then set(entry.label, "Visible", x ~= nil and x > 0.025 and x < 0.975) end
             if x then
-                set(entry.tick, "Position", UDim2.new(x, 0, 0, 10))
-                if entry.degrees % 30 == 0 then set(entry.label, "Position", UDim2.new(x, 0, 0, 20)) end
+                local fade = math.min(0.85, math.max(0, (math.abs(x - 0.5) - 0.35) / 0.15))
+                set(entry.tick, "Position", UDim2.new(x, 0, 1, -1))
+                set(entry.tick, "BackgroundTransparency", 0.18 + fade * 0.75)
+                if entry.label then
+                    set(entry.label, "Position", UDim2.new(x, 0, 0, 0))
+                    set(entry.label, "TextTransparency", fade)
+                end
             end
         end
         if now >= self.nextTargets then
@@ -2058,17 +2120,17 @@ local Compass = (function()
             end
             table.sort(self.targets, function(a, b)
                 if a.friendFrame ~= b.friendFrame then return a.friendFrame end
+                if (a == state.lock) ~= (b == state.lock) then return a == state.lock end
                 if a.displayDistance ~= b.displayDistance then return a.displayDistance < b.displayDistance end
                 return a.order < b.order
             end)
             while #self.targets > config.compassMaxDots do table.remove(self.targets) end
         end
-        local lanes = {}
-        for index, dot in ipairs(self.dots) do
-            local record = self.targets[index]
-            local x
-            local friend = record and Friends.is(record) or false
-            local eligible = record and registry[record.model] == record and record.allowedFrame
+        table.clear(self.groups); table.clear(self.markers)
+        local enemies, friends, left, right, leftEnemy, rightEnemy = 0, 0, 0, 0, false, false
+        for _, record in ipairs(self.targets) do
+            local friend = Friends.is(record)
+            local eligible = registry[record.model] == record and record.allowedFrame
                 and ((friend and config.compassFriends) or (not friend and record.enemyFrame and config.compassEnemies))
             if eligible then
                 local head, root = bodyParts(record.model)
@@ -2076,23 +2138,64 @@ local Compass = (function()
                 if part then
                     local offset = part.Position - origin
                     if offset.Magnitude <= config.maxDistance and offset.X * offset.X + offset.Z * offset.Z >= 1e-8 then
-                        x = Overlay.compassX(Overlay.bearing(offset.X, offset.Z), self.heading, config.compassSpan)
+                        if friend then friends = friends + 1 else enemies = enemies + 1 end
+                        local bearing = Overlay.bearing(offset.X, offset.Z)
+                        local x = Overlay.compassX(bearing, self.heading, config.compassSpan)
+                        if x then
+                            -- Aggregate close contacts of the same kind; separate rails keep colors readable.
+                            x = math.max(7 / railWidth, math.min(1 - 7 / railWidth, x))
+                            local cell = math.floor(x * railWidth / 14) * 2 + (friend and 1 or 0)
+                            local marker = self.groups[cell]
+                            if marker then
+                                marker.count = marker.count + 1
+                                marker.locked = marker.locked or record == state.lock
+                            else
+                                marker = {x = x, friend = friend, count = 1, distance = offset.Magnitude, locked = record == state.lock}
+                                self.groups[cell] = marker
+                                self.markers[#self.markers + 1] = marker
+                            end
+                        elseif (bearing - self.heading + 180) % 360 - 180 < 0 then
+                            left, leftEnemy = left + 1, leftEnemy or not friend
+                        else
+                            right, rightEnemy = right + 1, rightEnemy or not friend
+                        end
                     end
                 end
             end
-            set(dot, "Visible", x ~= nil)
-            if x then
-                local cell = math.floor(x * 70)
-                local lane = lanes[cell] or 0
-                lanes[cell] = lane + 1
-                set(dot, "Position", UDim2.new(x, 0, 0, 4 + math.min(lane, 2) * 7))
-                set(dot, "BackgroundColor3", friend and friendColor or Color3.fromRGB(255, 91, 103))
-                set(dot, "Size", UDim2.fromOffset(friend and 8 or 6, friend and 8 or 6))
+        end
+        set(self.enemyLabel, "Text", string.format(width < 380 and "E  %02d" or "ENEMIES  %02d", enemies))
+        set(self.friendLabel, "Text", string.format(width < 380 and "F  %02d" or "FRIENDS  %02d", friends))
+        set(self.leftLabel, "Visible", left > 0)
+        set(self.rightLabel, "Visible", right > 0)
+        if left > 0 then
+            set(self.leftLabel, "Text", "‹ " .. left)
+            set(self.leftLabel, "TextColor3", leftEnemy and hostile or friendColor)
+        end
+        if right > 0 then
+            set(self.rightLabel, "Text", right .. " ›")
+            set(self.rightLabel, "TextColor3", rightEnemy and hostile or friendColor)
+        end
+        for index, dot in ipairs(self.dots) do
+            local marker = self.markers[index]
+            set(dot, "Visible", marker ~= nil)
+            if marker then
+                local color = marker.friend and friendColor or (marker.locked and accent or hostile)
+                local size = marker.count > 1 and 12 or (marker.locked and 8 or (marker.friend and 8 or (marker.distance < 200 and 7 or 5)))
+                set(dot, "Position", UDim2.new(marker.x, 0, 0, marker.friend and 15 or 6))
+                set(dot, "BackgroundColor3", color)
+                set(dot, "Size", UDim2.fromOffset(size, size))
+                set(dot, "Rotation", marker.locked and marker.count == 1 and 45 or 0)
+                set(self.dotCorners[index], "CornerRadius", marker.locked and marker.count == 1 and UDim.new(0, 2) or UDim.new(1, 0))
+                set(self.dotStrokes[index], "Color", color)
+                set(self.dotStrokes[index], "Transparency", marker.locked and 0.15 or 0.62)
+                set(self.dotBadges[index], "Visible", marker.count > 1)
+                if marker.count > 1 then set(self.dotBadges[index], "Text", tostring(marker.count)) end
             end
         end
     end
     return self
 end)()
+
 
 local visualPresets = {
     NEON = {colorVisible = "50E196", colorHidden = "F55F64", colorTarget = "767EFF", colorAccent = "4E51FA", espFill = 0.14, boxStyle = "CORNERS"},
@@ -2161,7 +2264,11 @@ UI.toggle(compassPanel, "Enemy dots", "compassEnemies", changed)
 UI.toggle(compassPanel, "Friend dots", "compassFriends", changed)
 UI.select(compassPanel, "Visible angle", "compassSpan", {120, 180, 240, 360}, function(value) return integer(value) .. " deg" end, changed)
 UI.sliderControl(compassPanel, "Maximum dots", "compassMaxDots", 4, 40, 1, integer, changed)
-UI.note(compassPanel, "North = -Z. Red: enemies. Purple: selected friends. Dots show bearing, including through walls.", 44)
+UI.sliderControl(compassPanel, "Width", "compassWidth", 320, 840, 20, function(value) return integer(value) .. " px" end, changed)
+UI.sliderControl(compassPanel, "Top offset", "compassTop", 8, 120, 2, function(value) return integer(value) .. " px" end, changed)
+UI.sliderControl(compassPanel, "Background opacity", "compassOpacity", 0.25, 1, 0.01,
+    function(value) return integer(value * 100) .. "%" end, changed)
+UI.note(compassPanel, "Red: enemies. Purple: friends. Gold diamond: locked target. Numbers group nearby contacts; side arrows count contacts outside the visible arc. North = -Z.", 70)
 local friendPlayers = UI.section("Friends", 0, "Friend list")
 UI.friendList(friendPlayers)
 local friendStyle = UI.section("Friends", 1, "Friend visuals")
